@@ -2,7 +2,10 @@ import sys
 import numpy as np
 import pandas as pd
 from scipy import stats
-from attacksim import riskLogistic #imports
+import networkx as nx
+from attacksim import riskLogistic
+from multiround import ROBUSTNESS
+from networkconstruction import buildGraph #imports
 sys.stdout.reconfigure(encoding="utf-8")
 
 
@@ -12,6 +15,8 @@ MAIN_FILE = "output/reach_exposure_main.csv"
 PARAMS_FILE = "output/run_parameters.csv"
 REPORT_FILE = "output/results_report.md"
 OUT_FILE = "output/extra_checks.csv"
+ROUNDS_FILE = "output/cascade_rounds_main.csv"
+RQ3_FILE = "output/rq3_correlations.csv"
 
 REAL_ESTATE = "12" #nace code 12 = L real estate activities
 STEEPNESS = 10 #same as multiround
@@ -119,6 +124,66 @@ def main():
     with open(REPORT_FILE, "w", encoding="utf-8", newline="\n") as f:
         f.write(report + "\n".join(lines) + "\n")
     print(f"\nSaved {OUT_FILE} and added the section to {REPORT_FILE}")
+
+    # numbers quoted in the write-up, printed only, not saved
+    print("\n--- write-up number checks ---")
+    names = mainT["Name"]
+
+    # triggers with reach above 1, and banks distressed in every one of the others' cascades
+    rounds = pd.read_csv(ROUNDS_FILE, index_col=0)
+    hit = rounds.values > 0
+    big = hit.sum(axis=1) > 1
+    share = pd.Series([hit[big & (np.arange(len(hit)) != j), j].mean() for j in range(len(hit))], index=rounds.index)
+    full = share[share == 1].index
+    print(f"K1: {big.sum()} triggers with total reach above 1, {len(full)} banks distressed in 100% of the others' cascades")
+    for lei in full:
+        print(f"      {names[lei]} (exposure {mainT.loc[lei, 'exposure']}, total reach {mainT.loc[lei, 'total_reach']})")
+
+    # rq2 spearmans, cascading banks only
+    def cascRho(other, measure):
+        common = casc.index.intersection(other.index)
+        return stats.spearmanr(mainT.loc[common, measure], other.loc[common, measure])[0], len(common)
+    for variant in ["linear", "convex", "single"]:
+        other = pd.read_csv(f"output/variants/main_{variant}.csv").set_index("LEI_Code")
+        measures = ["total_reach", "exposure"] if variant == "single" else ["total_reach", "indirect_reach", "exposure"]
+        print(f"K2: {variant}: " + ", ".join(f"{m} {cascRho(other, m)[0]:.3f}" for m in measures) + f" (n = {len(casc)})")
+    for run in ROBUSTNESS:
+        if run == "complete_centrality": #cascade same as main
+            continue
+        other = pd.read_csv(f"output/robustness/{run}.csv").set_index("LEI_Code")
+        (rReach, n), (rExp, _) = cascRho(other, "total_reach"), cascRho(other, "exposure")
+        print(f"K2: main vs {run}: total_reach {rReach:.3f}, exposure {rExp:.3f} (n = {n})")
+
+    # size vs reach
+    rho, pVal = stats.spearmanr(mainT["log_total_assets"], mainT["total_reach"])
+    print(f"K3: log_total_assets vs total_reach rho {rho:.3f}, p {pVal:.4f} (n = {len(mainT)})")
+
+    # K4 similarity vs indirect reach, raw and partial
+    for col in ["mean_similarity", "n_strong_links"]:
+        rho, pVal = stats.spearmanr(h1[col], h1["indirect_reach"])
+        r, pp, n = partialSpearman(h1, col, "indirect_reach", CONTROLS)
+        print(f"K4: {col} vs indirect_reach raw {rho:.3f} (p {fmtP(pVal)}), partial {r:.3f} (p {fmtP(pp)}), n = {n}")
+
+    # complete centrality run uses the main cascade
+    cols = ["direct_reach", "indirect_reach", "total_reach", "rounds", "exposure"]
+    comp = pd.read_csv("output/robustness/complete_centrality.csv").set_index("LEI_Code")
+    rq3 = pd.read_csv(RQ3_FILE)
+    partials = rq3[rq3["run"] == "complete_centrality"].set_index("centrality")["partial_rho"]
+    print(f"K5: cascade same as main: {comp[cols].equals(mainT.loc[comp.index, cols])}, partials "
+          + ", ".join(f"{c} {partials[c]:.3f}" for c in CENTRALITIES))
+
+    # link weights are raw similarity
+    simG = sim.copy()
+    simG.columns = simG.index
+    G = buildGraph(simG, p["strong_cutoff"])
+    maxDiff = max(abs(d["weight"] - simG.loc[a, b]) for a, b, d in G.edges(data=True))
+    print(f"K6: max gap between edge weight and similarity {maxDiff:.1e} (0 = weights are similarity, not f(s))")
+
+    # connected components of the strong-link network
+    comps = sorted(nx.connected_components(G), key=len, reverse=True)
+    print(f"K7: {G.number_of_edges()} strong links, component sizes {[len(c) for c in comps]}")
+    for c in comps[1:]:
+        print(f"      {', '.join(names[lei] for lei in c)}")
 
 
 if __name__ == "__main__":
