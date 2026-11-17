@@ -133,16 +133,23 @@ def makeFigures(mainT, rq3Main):
     never = e["exposure"] == 0
     fig, ax = plt.subplots(figsize=(FIG_WIDTH, 3.0))
     ax.bar(np.arange(n), e["exposure"], width=0.85, color=np.where(never, MUTED, NOTE_INK))
-    most = e.iloc[0]
-    tiedTop = int((e["exposure"] == most["exposure"]).sum())
-    if tiedTop > 1: #only name the bank if its the only one at the top
-        label = f"Most exposed: {most['exposure']} ({tiedTop} banks)"
-    else:
-        label = f"{most['Name']}: most exposed ({most['exposure']})"
-        if most["total_reach"] == 0:
-            label += ",\nbut total reach of 0"
-    ax.annotate(label, xy=(0, most["exposure"]), xytext=(n * 0.09, (n - 1) * 0.87), fontsize=8,
-                color=NOTE_INK, arrowprops=dict(arrowstyle="-", color=NOTE_INK, lw=0.8))
+    # banks distressed in every other cascade that spreads beyond one bank
+    hit = pd.read_csv("output/cascade_rounds_main.csv", index_col=0) > 0
+    big = hit.sum(axis=1) > 1 #triggers with total reach above 1
+    always = [lei for lei in hit.columns if hit.loc[big & (hit.index != lei), lei].all()]
+    nAlways = len(always)
+    top = e[e.index < nAlways]
+    order = mainT.sort_values(["exposure", "Name"], ascending=[False, True]).index #same order as e, keeps the LEIs
+    assert set(order[:nAlways]) == set(always), "always-distressed banks are not the leftmost bars"
+    lo, hi = int(top["exposure"].min()), int(top["exposure"].max())
+    yBrace = hi + 3
+    ax.plot([-0.4, -0.4, nAlways - 0.6, nAlways - 0.6], [yBrace - 1.5, yBrace, yBrace, yBrace - 1.5],
+            color=NOTE_INK, lw=0.8) #bracket over the group
+    label = f"{nAlways} banks distressed in every cascade that\nspreads beyond one bank (exposure {lo} to {hi})"
+    first = e.iloc[0]
+    if first["total_reach"] == 0:
+        label += f";\nincludes {first['Name']}, total reach 0"
+    ax.text(-0.4, yBrace + 2, label, fontsize=8, color=NOTE_INK, ha="left", va="bottom")
     nNever = int(never.sum())
     ax.axvspan(n - nNever - 0.5, n - 0.5, color=SHADE, lw=0)
     why = " with no strong links" if (e.loc[never, "weighted_degree"] == 0).all() else "" #weighted degree 0 = no strong links

@@ -23,6 +23,16 @@ STEEPNESS = 10 #same as multiround
 TAU_PCT = 90
 CONTROLS = ["log_total_assets", "cet1_ratio", "direct_reach"]
 CENTRALITIES = ["weighted_degree", "eigenvector", "pagerank", "betweenness"]
+TOP_N = 10 #top group by total reach, same size as analysis tables
+TOP_N_EDGE = 5 #banks listed at each end of typicality
+
+# rough eu regions for the location check
+REGIONS = {
+    "DK": "north", "EE": "north", "FI": "north", "LT": "north", "LV": "north", "NO": "north", "SE": "north",
+    "AT": "west", "BE": "west", "DE": "west", "FR": "west", "IE": "west", "LI": "west", "LU": "west", "NL": "west",
+    "CY": "south", "ES": "south", "GR": "south", "IT": "south", "MT": "south", "PT": "south",
+    "HU": "central_east", "PL": "central_east", "RO": "central_east", "SI": "central_east",
+}
 
 
 def upperValues(mat):
@@ -184,6 +194,60 @@ def main():
     print(f"K7: {G.number_of_edges()} strong links, component sizes {[len(c) for c in comps]}")
     for c in comps[1:]:
         print(f"      {', '.join(names[lei] for lei in c)}")
+
+    # K15 what network position captures, typicality of lending mix vs size, capital, region
+    avgMix = shares.div(shares.sum(axis=1), axis=0).mean() #the average bank's sector shares
+    X = shares.div(shares.sum(axis=1), axis=0)
+    typical = X.values @ avgMix.values / (np.linalg.norm(X.values, axis=1) * np.linalg.norm(avgMix.values))
+    k15 = h1.join(pd.Series(typical, index=shares.index, name="typicality"))
+    k15["region"] = k15["Country"].map(REGIONS)
+    if k15["region"].isna().any(): #every country needs a region
+        raise ValueError(f"no region for {sorted(k15.loc[k15['region'].isna(), 'Country'].unique())}")
+
+    measures = CENTRALITIES + ["total_reach", "exposure"]
+    print(f"K15: spearman rho of each characteristic with each measure (n = {len(k15)})")
+    print(f"      {'':18}" + "".join(f"{m:>17}" for m in measures))
+    for col in ["typicality", "log_total_assets", "cet1_ratio"]:
+        cells = []
+        for m in measures:
+            rho, pVal = stats.spearmanr(k15[col], k15[m])
+            cells.append(f"{rho:.2f} (p {fmtP(pVal)})")
+        print(f"      {col:18}" + "".join(f"{c:>17}" for c in cells))
+
+    # region, kruskal wallis across the four groups
+    counts = k15["region"].value_counts()
+    print(f"K15: regions {counts.to_dict()}")
+    cells = []
+    for m in measures:
+        groups = [g[m].values for _, g in k15.groupby("region")]
+        cells.append(f"{m} p {stats.kruskal(*groups).pvalue:.2f}")
+    print(f"K15: region kruskal wallis: " + ", ".join(cells))
+    topReach = k15.nlargest(TOP_N, "total_reach", keep="all") #ties at the edge kept
+    print(f"K15: regions of the top {len(topReach)} by total reach {topReach['region'].value_counts().to_dict()}")
+    zeroReach = k15[k15["total_reach"] == 0]
+    print(f"K15: regions of the {len(zeroReach)} zero reach banks {zeroReach['region'].value_counts().to_dict()}")
+    byCountry = k15.groupby("Country")["total_reach"].agg(["median", "count"])
+    byCountry = byCountry[byCountry["count"] >= 3].sort_values("median") #only countries with 3+ banks
+    print("K15: median total reach by country (3+ banks): "
+          + ", ".join(f"{c} {r['median']:g} (n {int(r['count'])})" for c, r in byCountry.iterrows()))
+
+    # does typicality explain the size link
+    for m in ["weighted_degree", "pagerank", "total_reach"]:
+        rho, _ = stats.spearmanr(k15["log_total_assets"], k15[m])
+        r, pp, _ = partialSpearman(k15, "log_total_assets", m, ["typicality"])
+        print(f"K15: size vs {m} raw {rho:.2f}, controlling for typicality {r:.2f} (p {fmtP(pp)})")
+
+    # how close typicality is to mean similarity, part of the link is mechanical
+    rho, _ = stats.spearmanr(k15["typicality"], k15["mean_similarity"])
+    print(f"K15: typicality vs mean_similarity rho {rho:.2f}")
+
+    # who sits at the edges
+    print(f"K15: least typical {TOP_N_EDGE} banks:")
+    for lei, r in k15.nsmallest(TOP_N_EDGE, "typicality").iterrows():
+        print(f"      {names[lei]} ({r['Country']}), typicality {r['typicality']:.2f}, total reach {r['total_reach']}")
+    print(f"K15: most typical {TOP_N_EDGE} banks:")
+    for lei, r in k15.nlargest(TOP_N_EDGE, "typicality").iterrows():
+        print(f"      {names[lei]} ({r['Country']}), typicality {r['typicality']:.2f}, total reach {r['total_reach']}")
 
 
 if __name__ == "__main__":
