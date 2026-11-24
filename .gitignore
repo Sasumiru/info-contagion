@@ -1,1 +1,5 @@
 ﻿data/*.csv
+__pycache__/
+*.pyc
+readings/
+archived readings/
